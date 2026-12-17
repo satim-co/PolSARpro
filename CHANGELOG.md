@@ -1,3 +1,25 @@
+# 2026.12.0
+## New features
+- Added `open_biomass_l1ac` to read local standard BIOMASS Level-1a SCS and Level-1c STA products as lazy, chunked scattering-matrix datasets.
+- Added Oh surface inversion with roughness, dielectric constant, moisture, and validity-mask outputs, numerical safeguards, and an optional C-compatible calculation mode.
+- Added polarisation synthesis with separate `red`, `green`, and `blue` raw-power variables in an xarray Dataset.
+- Added single-pixel co-polar and cross-polar signatures and Matplotlib 3D plotting.
+- Added polarisation orientation estimation, correction, and combined compensation for S, C3, and T3 inputs.
+- Added Freeman two-component decomposition with a configurable conditioning threshold.
+- Added Huynen target decomposition with Pauli or lexicographic output bases and dedicated target product types preserved through NetCDF export and import.
+
+## Documentation and tutorials
+- Added tutorials for BIOMASS processing, Oh inversion, polarisation synthesis, polarimetric signatures, orientation compensation, Freeman two-component decomposition, and Huynen decomposition.
+- Added the polarisation API reference and Freeman two-component theory documentation.
+- Added development notebooks for C-PolSARpro parity comparisons and geocoded-data validation.
+- Updated the README capabilities overview and documented saving and reopening Huynen target matrices.
+
+## Tests and improvements
+- Added unit tests for the new reader, inversion, polarisation operations, and decompositions.
+- Preserved spatial coordinates, Dask laziness, and chunking in polarisation synthesis outputs.
+- Added validation for non-finite signature pixels and expanded orientation-compensation and boxcar edge coverage.
+- Used block-local Oh solver iterations to reduce Dask graph size and suppressed expected numerical warnings in the optional C-compatible mode.
+
 # 2026.6.0
 ## New features
 - Added Wishart H/A/Alpha classification with 8-class H/Alpha and 16-class H/A/Alpha outputs.

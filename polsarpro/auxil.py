@@ -32,7 +32,8 @@ from typing import Sequence
 import numpy as np
 import xarray as xr
 
-# Standardized required variables for each poltype
+# Standardized schemas used to validate algorithm inputs. Output poltypes are
+# registered here only when another routine explicitly accepts them as input.
 POLTYPES = {
     "S": {
         "description": "Scattering matrix",
@@ -108,6 +109,35 @@ POLTYPES = {
             "m34": {"dtype": "complex64"},
             "m44": {"dtype": "float32"},
         },
+        "optional_vars": None,
+    },
+    "huynen_pauli": {
+        "description": "Huynen rank-one target coherency matrix in the Pauli basis.",
+        "vars": {
+            "m11": {"dtype": "float32"},
+            "m12": {"dtype": "complex64"},
+            "m13": {"dtype": "complex64"},
+            "m22": {"dtype": "float32"},
+            "m23": {"dtype": "complex64"},
+            "m33": {"dtype": "float32"},
+        },
+        "optional_vars": None,
+    },
+    "huynen_lexicographic": {
+        "description": "Huynen rank-one target covariance matrix in the lexicographic basis.",
+        "vars": {
+            "m11": {"dtype": "float32"},
+            "m12": {"dtype": "complex64"},
+            "m13": {"dtype": "complex64"},
+            "m22": {"dtype": "float32"},
+            "m23": {"dtype": "complex64"},
+            "m33": {"dtype": "float32"},
+        },
+        "optional_vars": None,
+    },
+    "orientation_estimation": {
+        "description": "Polarimetric orientation angle estimation.",
+        "vars": {"orientation_angle": {"dtype": "float32"}},
         "optional_vars": None,
     },
     "h_a_alpha": {

@@ -31,7 +31,7 @@ import dask.array as da
 import numpy as np
 import xarray as xr
 
-from polsarpro.auxil import validate_dataset
+from polsarpro.auxil import POLTYPES, validate_dataset
 from polsarpro.util import C3_to_T3, C4_to_T4, S_to_C3, S_to_T3, T3_to_C3, boxcar
 
 
@@ -120,6 +120,127 @@ def freeman(
         ),
         coords=input_data.coords,
     ).where(~mask)
+
+
+def freeman2(
+    input_data: xr.Dataset,
+    boxcar_size: tuple[int, int] = (3, 3),
+    *,
+    condition_threshold: float | None = None,
+) -> xr.Dataset:
+    """Applies the Freeman two-component decomposition.
+
+    Args:
+        input_data: Input Sinclair (S), covariance (C3), or coherency (T3)
+            matrix dataset.
+        boxcar_size: Averaging window along azimuth and range. Defaults to
+            (3, 3).
+        condition_threshold: Optional dimensionless threshold between zero and
+            one for excluding pixels where the absolute ground-power denominator
+            ``1 - x**2 - y**2`` is at or below the threshold. Defaults to None
+            (no exclusion).
+
+    Returns:
+        xr.Dataset: Dataset containing float32 ``ground`` and ``volume``
+            scattering powers in linear input-power units, with the input
+            coordinates and ``poltype="freeman2"``. Invalid pixels are
+            represented by NaNs.
+
+    Notes:
+        A near-zero ground-power denominator makes the solution poorly
+        conditioned: small input perturbations can cause large changes in the
+        estimated powers. The optional threshold discards these numerically
+        unreliable estimates by marking both powers as NaN. This exclusion is
+        not part of the C implementation.
+
+        A typical threshold is 0.01, validated on the ALOS-1 test dataset. It
+        may need manual adjustment for other datasets.
+    """
+    poltype = validate_dataset(input_data, allowed_poltypes=("S", "C3", "T3"))
+    if condition_threshold is not None and (
+        not np.isfinite(condition_threshold) or not 0 < condition_threshold < 1
+    ):
+        raise ValueError("condition_threshold must be between zero and one.")
+    in_ = input_data.where(np.isfinite(input_data))
+    if poltype == "S":
+        in_ = S_to_C3(in_)
+    elif poltype == "T3":
+        in_ = T3_to_C3(in_)
+
+    in_ = boxcar(in_, boxcar_size[0], boxcar_size[1])
+    mask = (~np.isfinite(in_.to_array())).any("variable")
+    out = _compute_freeman2_components(in_.where(~mask), condition_threshold)
+    return xr.Dataset(
+        out,
+        coords=input_data.coords,
+        attrs=dict(
+            poltype="freeman2",
+            description="Results of the Freeman two-component decomposition.",
+        ),
+    ).where(~mask)
+
+
+def huynen(
+    input_data: xr.Dataset,
+    boxcar_size: tuple[int, int] = (3, 3),
+    *,
+    output_basis: str = "pauli",
+) -> xr.Dataset:
+    """Applies the Huynen decomposition to a polarimetric matrix image.
+
+    Args:
+        input_data: Input Sinclair (S), covariance (C3), or coherency (T3)
+            matrix dataset.
+        boxcar_size: Averaging window along azimuth and range. Defaults to
+            (3, 3).
+        output_basis: Basis of the target matrix: "pauli" (T3, the default)
+            or "lexicographic" (C3).
+
+    Returns:
+        xr.Dataset: Dataset containing the rank-one target matrix, with float32
+            diagonal elements and complex64 upper off-diagonal elements named
+            ``m11``, ``m12``, ``m13``, ``m22``, ``m23``, and ``m33``. Preserves
+            input coordinates and uses ``poltype="huynen_pauli"`` or
+            ``poltype="huynen_lexicographic"`` according to the output basis.
+            Invalid pixels are represented by NaNs.
+
+    Notes:
+        Use ``polsarpro.io.polmat_to_netcdf`` to save the result instead of
+        ``Dataset.to_netcdf``. It stores complex matrix elements as separate
+        real and imaginary bands and preserves the Huynen output type.
+        Reopen the saved result with ``polsarpro.io.open_netcdf_beam`` to
+        reconstruct the complex elements and preserve the output type.
+
+        Unlike C-PolSARpro's coupled input/output formats, either output
+        basis can be selected for any supported input type.
+
+        The output types identify an extracted target and are not accepted
+        by routines requiring standard T3 or C3 input. Reusing the target
+        in those routines requires explicitly changing its poltype.
+    """
+    poltype = validate_dataset(input_data, allowed_poltypes=("S", "C3", "T3"))
+    if output_basis not in ("pauli", "lexicographic"):
+        raise ValueError("output_basis must be 'pauli' or 'lexicographic'.")
+
+    if poltype == "S":
+        in_ = S_to_T3(input_data)
+    elif poltype == "C3":
+        in_ = C3_to_T3(input_data)
+    else:
+        in_ = input_data
+
+    in_ = boxcar(in_, boxcar_size[0], boxcar_size[1])
+    mask = in_.to_array().isnull().any("variable")
+    out = xr.Dataset(
+        _compute_huynen(in_.fillna(1e-30)),
+        coords=input_data.coords,
+        attrs=dict(poltype="T3"),
+    ).where(~mask)
+    if output_basis == "lexicographic":
+        out = T3_to_C3(out)
+    out.attrs["poltype"] = f"huynen_{output_basis}"
+    out.attrs["description"] = POLTYPES[out.attrs["poltype"]]["description"]
+    return out
 
 
 def h_a_alpha(
@@ -520,6 +641,11 @@ def vanzyl(
 # below this line, functions are not meant to be called directly
 
 
+# -----------------------------------------------------------------------------
+# Private helpers
+# -----------------------------------------------------------------------------
+
+
 def _compute_h_a_alpha_parameters_C2(l, v, flags):
 
     eps = 1e-30
@@ -894,6 +1020,76 @@ def _compute_freeman_components(C3):
     Pd = da.where(Pd <= min_span, min_span, da.where(Pd > max_span, max_span, Pd))
     Pv = da.where(Pv <= min_span, min_span, da.where(Pv > max_span, max_span, Pv))
     return {"odd": Ps, "double": Pd, "volume": Pv}
+
+
+def _compute_huynen(T3: xr.Dataset) -> dict[str, xr.DataArray]:
+    """Computes the Huynen target matrix from averaged T3."""
+    eps = 1e-30
+    t11 = eps + T3.m11
+    denominator = np.sqrt(t11)
+    k1 = t11 / denominator
+    k2r = (eps + T3.m12.real) / denominator
+    k2i = (eps - T3.m12.imag) / denominator
+    k3r = (eps + T3.m13.real) / denominator
+    k3i = -(eps + T3.m13.imag) / denominator
+
+    return {
+        "m11": k1 * k1,
+        "m12": k1 * k2r - 1j * k1 * k2i,
+        "m13": k1 * k3r - 1j * k1 * k3i,
+        "m22": k2r * k2r + k2i * k2i,
+        "m23": k2r * k3r + k2i * k3i + 1j * (k2i * k3r - k2r * k3i),
+        "m33": k3r * k3r + k3i * k3i,
+    }
+
+
+def _compute_freeman2_components(
+    C3: xr.Dataset, condition_threshold: float | None = None
+) -> dict[str, xr.DataArray]:
+    """Computes Freeman ground and volume powers from averaged C3."""
+    eps = 1e-30
+
+    # Wider intermediates prevent overflow around C's epsilon replacements.
+    c11 = C3.m11.fillna(0).astype("float64")
+    c22 = C3.m22.fillna(0).astype("float64")
+    c33 = C3.m33.fillna(0).astype("float64")
+    c13r = C3.m13.real.fillna(0).astype("float64")
+    c13i = C3.m13.imag.fillna(0).astype("float64")
+
+    z1 = c11 - c33
+    z2r = c22 + c13r - c11
+    z1 = xr.where(z1 == 0, eps, z1)
+    z3r = z2r / z1
+    z3i = c13i / z1
+    y = -(z3i * (1 + 2 * z3r)) / (z3r**2 + z3i**2 + eps)
+    denominator = z3i + eps
+    denominator = xr.where(denominator == 0, eps, denominator)
+    x = 1 + y * z3r / denominator
+
+    denominator = 1 - x**2 - y**2
+    if condition_threshold is not None:
+        poor = abs(denominator) <= condition_threshold
+    denominator = xr.where(denominator == 0, eps, denominator)
+    fg = z1 / denominator
+    fv = c11 - fg
+    denominator = xr.where(fv == 0, eps, fv)
+    rho = 1 - c22 / denominator
+    volume = fv * (3 - rho)
+    ground = fg * (1 + x**2 + y**2)
+
+    # Span limits include all valid inputs, before optional parity exclusion.
+    span = (C3.m11 + C3.m22 + C3.m33).astype("float64")
+    min_span = span.fillna(np.inf).min()
+    max_span = span.fillna(-np.inf).max()
+    min_span = xr.where(np.isfinite(min_span), np.maximum(min_span, eps), eps)
+    max_span = xr.where(np.isfinite(max_span), max_span, 0)
+    if condition_threshold is not None:
+        ground = ground.where(~poor)
+        volume = volume.where(~poor)
+    return {
+        "ground": ground.clip(min=min_span, max=max_span).astype("float32"),
+        "volume": volume.clip(min=min_span, max=max_span).astype("float32"),
+    }
 
 
 def _compute_yamaguchi3_components(C3):

@@ -7,6 +7,8 @@ nav:
     - Quickstart: quickstart-tutorial.ipynb
     - Decompositions:
       - freeman: freeman-tutorial.ipynb
+      - freeman2: freeman2-tutorial.ipynb
+      - huynen: huynen-tutorial.ipynb
       - h-a-alpha: h-a-alpha-tutorial.ipynb
       - tsvm: tsvm-tutorial.ipynb
       - vanzyl: vanzyl-tutorial.ipynb
@@ -16,17 +18,24 @@ nav:
     - Speckle filters:
       - refined-lee: refined-lee-tutorial.ipynb
       - pwf: pwf-tutorial.ipynb
+    - Polarisation:
+      - synthesis: polarisation-synthesis-tutorial.ipynb
+      - signature: polarimetric-signature-tutorial.ipynb
+      - orientation compensation: orientation-compensation-tutorial.ipynb
     - Classification:
       - wishart-haa: wishart-h-a-alpha-tutorial.ipynb
       - wishart-supervised: wishart-supervised-tutorial.ipynb
       - manual-labeling: manual-labeling-tutorial.ipynb
     - Physical parameter inversion:
       - dubois: dubois-surface-inversion-tutorial.ipynb
+      - oh: oh-surface-inversion-tutorial.ipynb
     - Advanced usage:
+      - biomass-local: biomass-tutorial.ipynb
       - biomass-maap: maap-biomass-stac-api.ipynb
   - API reference: 
     - Classification: classification.md
     - Decompositions: decompositions.md
+    - Polarisation: polarisation.md
     - Speckle Filters: speckle_filters.md
     - Physical inversion: physical_inversion.md
     - Utilities: util.md
@@ -91,6 +100,9 @@ markdown_extensions:
       baselevel: 2
   - pymdownx.arithmatex:
       generic: true
+
+extra_css:
+  - stylesheets/extra.css
 
 extra_javascript:
   - javascripts/mathjax.js

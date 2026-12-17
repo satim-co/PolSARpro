@@ -28,18 +28,30 @@ limitations under the License.
 """
 
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
+import rioxarray as riox
 import xarray
 import xarray as xr
 
-from polsarpro.auxil import validate_dataset
+from polsarpro.auxil import POLTYPES, validate_dataset
 
 log = logging.getLogger(__name__)
 
 SLC_NO_TAG = ""
 ALLOWED_SLC_TAGS = ("S1", "S2", "S3")
+
+_HUYNEN_BASES = {"huynen_pauli": "T3", "huynen_lexicographic": "C3"}
+
+BIOMASS_L1AC_NAME = re.compile(
+    r"BIO_S[123]_(?:SCS|STA)__1S_"
+    r"\d{8}T\d{6}_\d{8}T\d{6}_"
+    r"[A-Z]_G\d{2}_M\d{2}_C\d{2}_T\d{3}_F\d{3}_"
+    r"[A-Z0-9]{2}_[A-Z0-9]{6}"
+)
+
 
 def open_netcdf_beam(file_path: str | Path) -> xarray.Dataset:
     """Open data in the NetCDF-BEAM format exported by SNAP and create a valid python PolSARpro Dataset. Also works for complex matrix datasets written with polmat_to_netcdf.
@@ -53,6 +65,8 @@ def open_netcdf_beam(file_path: str | Path) -> xarray.Dataset:
     Note:
         Only polarimetric data is allowed.
         Supported polarimetric types are 'S' scattering matrix, 'C3' and 'C4' covariance matrices, 'T3' and 'T4' coherency matrices as well as 'C2' dual-polarimetric covariance matrix.
+        Huynen target types 'huynen_pauli' and 'huynen_lexicographic' are
+        preserved when reading files written with polmat_to_netcdf.
     """
 
     # use chunks to create dask instead of numpy arrays
@@ -175,12 +189,12 @@ def open_netcdf_beam(file_path: str | Path) -> xarray.Dataset:
     elif tag is not None:
         poltype = "S"
         description = "Scattering matrix"
-        if tag == SLC_NO_TAG: # Usual SNAP band names
+        if tag == SLC_NO_TAG:  # Usual SNAP band names
             data["hh"] = ds.i_HH + 1j * ds.q_HH
             data["hv"] = ds.i_HV + 1j * ds.q_HV
             data["vh"] = ds.i_VH + 1j * ds.q_VH
             data["vv"] = ds.i_VV + 1j * ds.q_VV
-        else: # BIOMASS data
+        else:  # BIOMASS data
             data["hh"] = ds[f"i_{tag}_HH"] + 1j * ds[f"q_{tag}_HH"]
             data["hv"] = ds[f"i_{tag}_HV"] + 1j * ds[f"q_{tag}_HV"]
             data["vh"] = ds[f"i_{tag}_VH"] + 1j * ds[f"q_{tag}_VH"]
@@ -189,6 +203,13 @@ def open_netcdf_beam(file_path: str | Path) -> xarray.Dataset:
         raise ValueError(
             "Polarimetric type not recognized. Possible types are 'S', 'C2', 'C3', 'T3', 'C4', 'T4' matrices."
         )
+
+    stored_poltype = ds.attrs.get("poltype")
+    if stored_poltype in _HUYNEN_BASES:
+        if poltype != _HUYNEN_BASES[stored_poltype]:
+            raise ValueError("Huynen poltype does not match the matrix bands.")
+        poltype = stored_poltype
+        description = ds.attrs.get("description", POLTYPES[poltype]["description"])
 
     # make a new dataset with PolSARpro metadata
     if "poltype" not in ds.attrs:
@@ -218,13 +239,27 @@ def polmat_to_netcdf(ds: xarray.Dataset, file_path: str | Path):
     """Writes complex polarimetric matrices to a nectdf file.
     Due to the lack of complex number support in netcdf files, real and imaginary parts are stored separately.
     Variable names follow the netcdf-beam convention used by SNAP.
+    Huynen target types are written with T3 or C3 band names while preserving
+    their dedicated poltype and description metadata.
 
     Args:
         ds (xarray.Dataset): input dataset with polarimetric matrix elements.
         file_path (str|Path): output file path.
     """
 
-    poltype = validate_dataset(ds, allowed_poltypes=["S", "C2", "C3", "T3", "C4", "T4"])
+    poltype = validate_dataset(
+        ds,
+        allowed_poltypes=(
+            "S",
+            "C2",
+            "C3",
+            "T3",
+            "C4",
+            "T4",
+            "huynen_pauli",
+            "huynen_lexicographic",
+        ),
+    )
 
     data_out = {}
     if poltype == "S":
@@ -238,8 +273,9 @@ def polmat_to_netcdf(ds: xarray.Dataset, file_path: str | Path):
         data_out["q_VV"] = ds.vv.imag
     else:
         # automatically extract data for T and C matrices
-        n = int(poltype[-1])
-        name = poltype[0]
+        matrix_type = _HUYNEN_BASES.get(poltype, poltype)
+        n = int(matrix_type[-1])
+        name = matrix_type[0]
         for i in range(1, n + 1):
             for j in range(i, n + 1):
                 arr = ds[f"m{i}{j}"]
@@ -251,7 +287,10 @@ def polmat_to_netcdf(ds: xarray.Dataset, file_path: str | Path):
 
     # make a new dataset with PolSARpro metadata
     # Preserve chunking when writing
-    encoding = {var: {"chunksizes": data_out[var].data.chunksize, "zlib": True} for var in data_out}
+    encoding = {
+        var: {"chunksizes": data_out[var].data.chunksize, "zlib": True}
+        for var in data_out
+    }
     ds_out = xr.Dataset(
         # extract dask arrays and dims from xarray data
         {k: (ds.dims, v.data) for k, v in data_out.items()},
@@ -260,36 +299,9 @@ def polmat_to_netcdf(ds: xarray.Dataset, file_path: str | Path):
     )
     ds_out.to_netcdf(file_path, encoding=encoding)
 
-# --- helper functions not to be called outside of the module
-
-def _parse_slc_bands(var_names: set[str]) -> str | None:
-    pol_list = ("HH", "HV", "VH", "VV")
-    tags = ("S1", "S2", "S3")
-
-    # Legacy SNAP-style SLC (no tag)
-    base_set = {f"{x}_{p}" for p in pol_list for x in ("i", "q")}
-    if base_set.issubset(var_names):
-        return SLC_NO_TAG
-
-    # Tagged SLC variants
-    found_tags = []
-    for tag in tags:
-        tagged_set = {f"{x}_{tag}_{p}" for p in pol_list for x in ("i", "q")}
-        if tagged_set.issubset(var_names):
-            found_tags.append(tag)
-
-    if len(found_tags) > 1:
-        raise ValueError(
-            f"Multiple SLC tags found: {found_tags}"
-        )
-
-    if found_tags:
-        return found_tags[0]
-
-    # Not an SLC dataset
-    return None
-
-def get_incidence_angle_netcdf_beam(file_in: str | Path, interpolation_method:str = "linear") -> xr.Dataset:
+def get_incidence_angle_netcdf_beam(
+    file_in: str | Path, interpolation_method: str = "linear"
+) -> xr.Dataset:
     """Extract the incidence angle raster from a SNAP NetCDF-BEAM file.
 
     Args:
@@ -319,7 +331,9 @@ def get_incidence_angle_netcdf_beam(file_in: str | Path, interpolation_method:st
     )
     missing_attrs = [attr for attr in required_attrs if attr not in meta]
     if missing_attrs:
-        raise ValueError(f"SNAP metadata is missing required attribute(s): {missing_attrs}")
+        raise ValueError(
+            f"SNAP metadata is missing required attribute(s): {missing_attrs}"
+        )
     nrg = meta["Abstracted_Metadata:num_samples_per_line"]
     naz = meta["Abstracted_Metadata:num_output_lines"]
 
@@ -328,9 +342,170 @@ def get_incidence_angle_netcdf_beam(file_in: str | Path, interpolation_method:st
     coords_y = (ia.offset_y + ia.y) * ia.subsampling_y
 
     # interpolate on new coordinates
-    return ia.assign_coords(y=coords_y, x=coords_x).interp(
-        y=np.arange(naz),
-        x=np.arange(nrg),
-        method=interpolation_method,
-        kwargs={"fill_value": "extrapolate"},
-    ).drop_attrs()
+    return (
+        ia.assign_coords(y=coords_y, x=coords_x)
+        .interp(
+            y=np.arange(naz),
+            x=np.arange(nrg),
+            method=interpolation_method,
+            kwargs={"fill_value": "extrapolate"},
+        )
+        .drop_attrs()
+    )
+
+
+def open_biomass_l1ac(
+    product_path: str | Path,
+    *,
+    chunks: dict | str | None = "auto",
+) -> xarray.Dataset:
+    """Open a standard BIOMASS Level-1a or Level-1c scattering matrix.
+
+    The reader accepts non-calibration L1a SCS and L1c STA products (types
+    ``S[123]_SCS__1S`` and ``S[123]_STA__1S``). It reconstructs four complex channels
+    from the product's amplitude and phase Cloud Optimized GeoTIFFs while
+    preserving lazy, chunked access.
+
+    An L1c product directory contains one acquisition registered to its stack's
+    primary image. The output remains a two-dimensional scattering matrix;
+    additional interferometric layers and calibration phase screens are not read.
+
+    Args:
+        product_path (str | Path): Path to the BIOMASS product directory
+            containing the measurement rasters.
+        chunks (dict | str | None): Chunking passed to the raster reader.
+            Keep the default ``"auto"`` for most PyPolSARPro workflows. Use a
+            dictionary such as ``{"y": 900, "x": 600}`` to adjust block sizes
+            to your hardware, or ``None`` to load the full dataset into memory
+            as NumPy arrays.
+
+    Returns:
+        xarray.Dataset: Scattering-matrix dataset with ``hh``, ``hv``, ``vh``,
+            and ``vv`` variables and ``poltype="S"``.
+
+    Notes:
+        Eager output from ``chunks=None`` will fail with PyPolSARPro functions
+        that require Dask-backed arrays, including ``polmat_to_netcdf``. This
+        is why ``chunks="auto"`` is recommended for most workflows.
+
+    """
+    product_name = _validate_biomass_name(product_path)
+
+    # Internal filenames are lowercase and omit the baseline and creation ID.
+    file_stem = product_name.rsplit("_", maxsplit=2)[0].lower()
+    measurement_path = Path(product_path) / "measurement"
+    amplitude_path = measurement_path / f"{file_stem}_i_abs.tiff"
+    phase_path = measurement_path / f"{file_stem}_i_phase.tiff"
+
+    missing_files = [
+        path for path in (amplitude_path, phase_path) if not path.is_file()
+    ]
+    if missing_files:
+        missing_names = ", ".join(path.name for path in missing_files)
+        raise FileNotFoundError(
+            f"Missing BIOMASS measurement file(s) in {measurement_path}: "
+            f"{missing_names}"
+        )
+
+    amplitude = riox.open_rasterio(amplitude_path, chunks=chunks, masked=True)
+    phase = riox.open_rasterio(phase_path, chunks=chunks, masked=True)
+    _validate_biomass_rasters(amplitude, phase)
+
+    slc = amplitude.data * np.exp(1j * phase.data)
+    dims = ("y", "x")
+
+    return xr.Dataset(
+        {
+            "hh": (dims, slc[0]),
+            "hv": (dims, slc[1]),
+            "vh": (dims, slc[2]),
+            "vv": (dims, slc[3]),
+        },
+        coords={
+            "y": np.arange(amplitude.sizes["y"]),
+            "x": np.arange(amplitude.sizes["x"]),
+        },
+        attrs={"poltype": "S", "description": "Scattering matrix"},
+    )
+
+
+# -----------------------------------------------------------------------------
+# Private helpers
+# -----------------------------------------------------------------------------
+
+
+def _parse_slc_bands(var_names: set[str]) -> str | None:
+    pol_list = ("HH", "HV", "VH", "VV")
+    tags = ("S1", "S2", "S3")
+
+    # Legacy SNAP-style SLC (no tag)
+    base_set = {f"{x}_{p}" for p in pol_list for x in ("i", "q")}
+    if base_set.issubset(var_names):
+        return SLC_NO_TAG
+
+    # Tagged SLC variants
+    found_tags = []
+    for tag in tags:
+        tagged_set = {f"{x}_{tag}_{p}" for p in pol_list for x in ("i", "q")}
+        if tagged_set.issubset(var_names):
+            found_tags.append(tag)
+
+    if len(found_tags) > 1:
+        raise ValueError(f"Multiple SLC tags found: {found_tags}")
+
+    if found_tags:
+        return found_tags[0]
+
+    # Not an SLC dataset
+    return None
+
+
+def _validate_biomass_name(product_path: str | Path) -> str:
+    product_name = Path(product_path).name
+
+    if BIOMASS_L1AC_NAME.fullmatch(product_name) is None:
+        raise ValueError(
+            f"Unsupported BIOMASS product directory name: {product_name!r}. "
+            "Expected a standard, non-calibration L1a SCS or L1c STA product "
+            "(BIO_S[123]_(SCS|STA)__1S_...)."
+        )
+
+    return product_name
+
+
+def _validate_biomass_rasters(
+    amplitude: xarray.DataArray, phase: xarray.DataArray
+) -> None:
+    expected_dims = ("band", "y", "x")
+    expected_polarizations = ("HH", "HV", "VH", "VV")
+
+    for name, raster in (("amplitude", amplitude), ("phase", phase)):
+        if raster.dims != expected_dims:
+            raise ValueError(
+                f"BIOMASS {name} raster must have dimensions "
+                f"{expected_dims}, found {raster.dims}."
+            )
+        if raster.sizes["band"] != len(expected_polarizations):
+            raise ValueError(
+                f"BIOMASS {name} raster must contain four bands, found "
+                f"{raster.sizes['band']}."
+            )
+        storage_dtype = np.dtype(raster.encoding.get("rasterio_dtype", raster.dtype))
+        if storage_dtype != np.dtype("float32"):
+            raise TypeError(
+                f"BIOMASS {name} raster must have dtype float32, found "
+                f"{storage_dtype}."
+            )
+
+        polarizations = tuple(raster.attrs.get("PolarisationsSequence", "").split())
+        if polarizations != expected_polarizations:
+            raise ValueError(
+                f"BIOMASS {name} raster must contain polarizations "
+                f"in order {expected_polarizations}, found {polarizations}."
+            )
+
+    if amplitude.shape != phase.shape:
+        raise ValueError(
+            "BIOMASS amplitude and phase raster shapes do not match: "
+            f"{amplitude.shape} != {phase.shape}."
+        )

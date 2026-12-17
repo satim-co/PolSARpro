@@ -1,0 +1,37 @@
+{
+  "name": "polsarpro-dev",
+  "dockerComposeFile": "../../docker-compose.yml",
+  "service": "polsarpro-dev",
+  "mounts": [
+    "source=${localEnv:HOME}/.codex-devcontainers/${localWorkspaceFolderBasename},target=/root/.codex,type=bind",
+    "source=${localEnv:HOME}/codex-contexts/${localWorkspaceFolderBasename},target=/codex-context,type=bind",
+    "source=${localEnv:HOME}/codex-contexts/common/AGENTS.md,target=/root/.codex/AGENTS.md,type=bind,readonly",
+    "source=${localEnv:HOME}/codex-contexts/common/rules/safety.rules,target=/root/.codex/rules/safety.rules,type=bind,readonly"
+  ],
+  "workspaceFolder": "/polsarpro-dev",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.isort",
+        "ms-python.black-formatter",
+        "ms-toolsai.jupyter",
+        "njpwerner.autodocstring",
+        "openai.chatgpt"
+      ],
+      "settings": {
+        "isort.importStrategy": "fromEnvironment",
+        "isort.interpreter": ["/root/micromamba/envs/psp/bin/python"],
+        "python.defaultInterpreterPath": "/root/micromamba/envs/psp/bin/python",
+        "git.ignoreLimitWarning": true,
+        "[python]": {
+          "editor.defaultFormatter": "ms-python.black-formatter",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.organizeImports": "explicit"
+          }
+        }
+      }
+    }
+  }
+}
